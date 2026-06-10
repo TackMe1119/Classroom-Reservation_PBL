@@ -42,8 +42,34 @@ document.addEventListener('DOMContentLoaded', () => {
         reservationForm: document.getElementById('reservation-form'),
         mapDatePicker: document.getElementById('map-date-picker'),
         floorSelector: document.getElementById('floor-selector'),
+        capacityFilter: document.getElementById('capacity-filter'),
         floorMapContainer: document.getElementById('floor-map-container'),
         floorMapSvg: document.getElementById('floor-map-svg'),
+    };
+
+    // トースト通知（alertの代替）
+    const showToast = (message, type = 'info', duration = 4000) => {
+        const container = document.getElementById('toast-container');
+        if (!container) {
+            alert(message);
+            return;
+        }
+        const icons = {
+            success: 'fa-circle-check',
+            error: 'fa-circle-xmark',
+            warning: 'fa-triangle-exclamation',
+            info: 'fa-circle-info'
+        };
+        const toast = document.createElement('div');
+        toast.className = `toast toast-${type}`;
+        toast.innerHTML = `<i class="fas ${icons[type] || icons.info}"></i><span>${message}</span>`;
+        container.appendChild(toast);
+        // アニメーション用に次フレームで表示クラスを付与
+        requestAnimationFrame(() => toast.classList.add('show'));
+        setTimeout(() => {
+            toast.classList.remove('show');
+            setTimeout(() => toast.remove(), 300);
+        }, duration);
     };
     
     // ユーティリティ関数
@@ -301,7 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 showViewWithHistory('home-view', false);
             }
         } catch (error) {
-            alert('ログインエラー: ' + error.message);
+            showToast('ログインに失敗しました: ' + error.message, 'error');
         } finally {
             submitButton.disabled = false;
             submitButton.textContent = 'ログイン';
@@ -392,7 +418,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const reservationData = await apiCall(`/api/reservations/status?date=${selectedDate}`);
             const reservedIds = new Set(reservationData.reservedClassroomIds);
-            
+
             const closures = await apiCall(`/api/classroom-closures?date=${selectedDate}`);
             const noSoundIds = new Set(
                 closures
@@ -404,19 +430,35 @@ document.addEventListener('DOMContentLoaded', () => {
                     .filter(c => c.restriction_type === 'closed')
                     .map(c => c.classroom_id)
             );
-            
+
+            // 抽選の需要状況（各教室への申請団体数）を取得
+            let demand = {};
+            try {
+                const demandData = await apiCall(`/api/reservations/demand?date=${selectedDate}`);
+                demand = demandData.demand || {};
+            } catch (e) {
+                console.warn('需要状況の取得に失敗:', e);
+            }
+
+            const minCapacity = parseInt(elements.capacityFilter?.value || '0', 10);
             const classroomMap = new Map(allClassroomsData.map(c => [c.id, c]));
-            
+
+            const svgNS = 'http://www.w3.org/2000/svg';
             document.querySelectorAll('.classroom-shape').forEach(roomElement => {
                 const classroomId = parseInt(roomElement.dataset.classroomId, 10);
                 const classroomData = classroomMap.get(classroomId);
-                
+
                 if (classroomData && classroomData.is_usable && !closedIds.has(classroomId)) {
                     roomElement.style.display = '';
-                    roomElement.classList.remove('available', 'reserved', 'no-sound');
-                    
+                    roomElement.classList.remove('available', 'reserved', 'no-sound', 'too-small');
+
+                    // 収容人数フィルタ：基準未満の教室はグレーアウトして選択不可にする
+                    const tooSmall = minCapacity > 0 && (classroomData.capacity || 0) < minCapacity;
+
                     if (reservedIds.has(classroomId)) {
                         roomElement.classList.add('reserved');
+                    } else if (tooSmall) {
+                        roomElement.classList.add('too-small');
                     } else if (noSoundIds.has(classroomId)) {
                         roomElement.classList.add('no-sound');
                     } else {
@@ -424,6 +466,38 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 } else {
                     roomElement.style.display = 'none';
+                }
+            });
+
+            // 申請団体数のバッジを描画（予約可能・音出し禁止の教室のみ）
+            elements.floorMapSvg.querySelectorAll('.demand-badge').forEach(el => el.remove());
+            document.querySelectorAll('.classroom-shape').forEach(roomElement => {
+                const classroomId = parseInt(roomElement.dataset.classroomId, 10);
+                const count = demand[classroomId];
+                const selectable = roomElement.classList.contains('available') || roomElement.classList.contains('no-sound');
+                if (count && selectable) {
+                    const x = parseFloat(roomElement.getAttribute('x'));
+                    const y = parseFloat(roomElement.getAttribute('y'));
+                    const w = parseFloat(roomElement.getAttribute('width'));
+                    const h = parseFloat(roomElement.getAttribute('height'));
+                    const cx = x + w / 2;
+                    const cy = y + h / 2;
+
+                    const circle = document.createElementNS(svgNS, 'circle');
+                    circle.setAttribute('class', 'demand-badge');
+                    circle.setAttribute('cx', cx);
+                    circle.setAttribute('cy', cy);
+                    circle.setAttribute('r', 14);
+                    elements.floorMapSvg.appendChild(circle);
+
+                    const text = document.createElementNS(svgNS, 'text');
+                    text.setAttribute('class', 'demand-badge');
+                    text.setAttribute('x', cx);
+                    text.setAttribute('y', cy);
+                    text.setAttribute('text-anchor', 'middle');
+                    text.setAttribute('dominant-baseline', 'central');
+                    text.textContent = count;
+                    elements.floorMapSvg.appendChild(text);
                 }
             });
         } catch (error) {
@@ -436,34 +510,36 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const period = getReservationPeriod();
             if (!period.isReservable) {
-                alert('現在予約可能な期間はありません。');
+                showToast('現在予約可能な期間はありません。', 'warning');
                 return;
             }
-            
+
             const room = await apiCall(`/api/classrooms/details/${classroomId}`);
             
             elements.modalClassroomIdInput.value = room.id;
             elements.modalClassroomName.textContent = `${room.building_name} ${room.room_number} (${room.room_name || ''})`;
             elements.modalClassroomCapacity.textContent = room.capacity + '名';
-            
+
             const dateInput = document.getElementById('reservation-date');
             dateInput.min = toYYYYMMDD(period.start);
             dateInput.max = toYYYYMMDD(period.end);
             dateInput.value = elements.mapDatePicker.value;
-            
+
             if (dateInput.value) {
                 await checkSoundRestriction(classroomId, dateInput.value);
+                await updateModalDemand(classroomId, dateInput.value);
             }
-            
+
             dateInput.onchange = async () => {
                 if (dateInput.value) {
                     await checkSoundRestriction(classroomId, dateInput.value);
+                    await updateModalDemand(classroomId, dateInput.value);
                 }
             };
             
             elements.reservationModal.classList.remove('hidden');
         } catch(error) {
-            alert(error.message);
+            showToast(error.message, 'error');
         }
     };
     
@@ -472,6 +548,25 @@ document.addEventListener('DOMContentLoaded', () => {
         elements.reservationForm.reset();
     };
     
+    // モーダル内に抽選の競争状況を表示する
+    const updateModalDemand = async (classroomId, date) => {
+        const box = document.getElementById('modal-demand-info');
+        const text = document.getElementById('modal-demand-text');
+        if (!box || !text) return;
+        try {
+            const data = await apiCall(`/api/reservations/demand?date=${date}`);
+            const count = (data.demand && data.demand[classroomId]) || 0;
+            if (count > 0) {
+                text.textContent = `現在この教室には ${count} 団体が申請中です。締切後に抽選で決定します（早い者勝ちではありません）。`;
+            } else {
+                text.textContent = '現在この教室への申請はありません。締切後に抽選で決定します。';
+            }
+            box.classList.remove('hidden');
+        } catch (error) {
+            box.classList.add('hidden');
+        }
+    };
+
     const checkSoundRestriction = async (classroomId, date) => {
         try {
             const closures = await apiCall(`/api/classroom-closures?date=${date}`);
@@ -842,12 +937,12 @@ document.addEventListener('DOMContentLoaded', () => {
        
        requests.forEach(req => {
            const li = document.createElement('li');
-           let statusText = { 
-               pending: '申請中', 
-               approved: '承認済', 
-               rejected: '却下' 
+           let statusText = {
+               pending: '抽選結果待ち',
+               approved: '当選（確定）',
+               rejected: '落選（満室）'
            }[req.status] || req.status;
-           
+
            if (req.is_cancelled) statusText = 'キャンセル済み';
            
            const requestedRooms = req.requested_classrooms_details.map(r => r.room_number).join(', ');
@@ -898,10 +993,10 @@ document.addEventListener('DOMContentLoaded', () => {
        
        try {
            await apiCall(`/api/cancel-request/${requestId}`, { method: 'POST' });
-           alert('予約リクエストをキャンセルしました。');
+           showToast('予約申請をキャンセルしました。', 'success');
            fetchHistory();
        } catch (error) {
-           alert(error.message);
+           showToast(error.message, 'error');
        }
    };
    
@@ -921,7 +1016,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const confirmPassword = document.getElementById('first-login-confirm-password').value;
                     
                     if (newPassword !== confirmPassword) {
-                        alert('パスワードが一致しません。');
+                        showToast('パスワードが一致しません。', 'error');
                         return;
                     }
                     
@@ -939,12 +1034,12 @@ document.addEventListener('DOMContentLoaded', () => {
                             localStorage.setItem('authToken', response.token);
                         }
                         
-                        alert('初回ログイン設定が完了しました！');
+                        showToast('初回ログイン設定が完了しました。', 'success');
                         await updateUI();
                         showViewWithHistory('home-view', false);
-                        
+
                     } catch (error) {
-                        alert('設定エラー: ' + error.message);
+                        showToast('設定エラー: ' + error.message, 'error');
                     } finally {
                         submitButton.disabled = false;
                         submitButton.textContent = '設定を完了する';
@@ -964,7 +1059,7 @@ document.addEventListener('DOMContentLoaded', () => {
                const confirmNewPassword = document.getElementById('confirm-new-password').value;
                
                if (newPassword !== confirmNewPassword) {
-                   alert('新しいパスワードが一致しません。');
+                   showToast('新しいパスワードが一致しません。', 'error');
                    return;
                }
                
@@ -978,10 +1073,10 @@ document.addEventListener('DOMContentLoaded', () => {
                        body: JSON.stringify({ currentPassword, newPassword })
                    });
                    
-                   alert('パスワードを変更しました。');
+                   showToast('パスワードを変更しました。', 'success');
                    e.target.reset();
                } catch (error) {
-                   alert('エラー: ' + error.message);
+                   showToast('エラー: ' + error.message, 'error');
                } finally {
                    submitButton.disabled = false;
                    submitButton.innerHTML = '<i class="fas fa-key"></i> パスワードを変更';
@@ -1016,10 +1111,10 @@ document.addEventListener('DOMContentLoaded', () => {
            
            const period = getReservationPeriod();
            if (!period.isReservable) {
-               alert('現在予約可能な期間はありません。');
+               showToast('現在予約可能な期間はありません。', 'warning');
                return;
            }
-           
+
            showViewWithHistory('reservation-view');
            
            if (elements.mapDatePicker) {
@@ -1094,9 +1189,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         });
                         
                         await Promise.all(promises);
-                        alert('変更を保存しました。');
+                        showToast('変更を保存しました。', 'success');
                     } catch (error) {
-                        alert('保存中にエラーが発生しました。');
+                        showToast('保存中にエラーが発生しました。', 'error');
                         console.error('保存エラー:', error);
                     } finally {
                         saveClosuresBtn.disabled = false;
@@ -1116,9 +1211,9 @@ document.addEventListener('DOMContentLoaded', () => {
                            method: 'POST',
                            body: JSON.stringify({ noticeText })
                        });
-                       alert('お知らせを更新しました。');
+                       showToast('お知らせを更新しました。', 'success');
                    } catch (error) {
-                       alert('お知らせの保存に失敗しました。');
+                       showToast('お知らせの保存に失敗しました。', 'error');
                        console.error('お知らせ保存エラー:', error);
                    }
                });
@@ -1133,7 +1228,7 @@ document.addEventListener('DOMContentLoaded', () => {
                    
                    const loginId = document.getElementById('reset-target-organization').value;
                    if (!loginId) {
-                       alert('団体を選択してください。');
+                       showToast('団体を選択してください。', 'warning');
                        return;
                    }
                    
@@ -1156,9 +1251,9 @@ document.addEventListener('DOMContentLoaded', () => {
                        document.getElementById('reset-result').classList.remove('hidden');
                        
                        e.target.reset();
-                       
+
                    } catch (error) {
-                       alert('エラー: ' + error.message);
+                       showToast('エラー: ' + error.message, 'error');
                    } finally {
                        submitButton.disabled = false;
                        submitButton.innerHTML = '<i class="fas fa-refresh"></i> パスワードをリセット';
@@ -1178,7 +1273,7 @@ document.addEventListener('DOMContentLoaded', () => {
                            copyPasswordBtn.innerHTML = '<i class="fas fa-copy"></i> パスワードをコピー';
                        }, 2000);
                    } catch (error) {
-                       alert('コピーに失敗しました。手動でコピーしてください。');
+                       showToast('コピーに失敗しました。手動でコピーしてください。', 'error');
                    }
                });
            }
@@ -1201,7 +1296,7 @@ document.addEventListener('DOMContentLoaded', () => {
                });
                fetchAdminClassroomList();
            } catch (error) {
-               alert(error.message);
+               showToast(error.message, 'error');
                event.target.checked = !is_usable;
            }
        });
@@ -1236,12 +1331,12 @@ document.addEventListener('DOMContentLoaded', () => {
                    method: 'POST',
                    body: JSON.stringify(requestBody)
                });
-               
-               alert('予約リクエストを送信しました！\n結果は5分ごとに処理されます。');
+
+               showToast('申請を受け付けました。締切後の抽選で結果が決まります。予約履歴からご確認ください。', 'success', 6000);
                closeReservationModal();
                updateFloorMap();
            } catch(error) {
-               alert(error.message);
+               showToast(error.message, 'error');
            } finally {
                submitButton.disabled = false;
                submitButton.textContent = '予約申請を送信';
@@ -1253,7 +1348,7 @@ document.addEventListener('DOMContentLoaded', () => {
            const date = new Date(elements.mapDatePicker.value);
            const day = new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()).getDay();
            if (day === 0) {
-               alert("日曜日は予約できません。別の日付を選択してください。");
+               showToast("日曜日は予約できません。別の日付を選択してください。", 'warning');
                elements.mapDatePicker.value = "";
            } else {
                updateFloorMap();
@@ -1261,13 +1356,16 @@ document.addEventListener('DOMContentLoaded', () => {
        });
        
        elements.floorSelector?.addEventListener('change', updateFloorMap);
+       elements.capacityFilter?.addEventListener('change', updateFloorMap);
        
        elements.floorMapSvg?.addEventListener('click', (event) => {
             const target = event.target.closest('.classroom-shape');
             if (target && (target.classList.contains('available') || target.classList.contains('no-sound'))) {
                 openReservationModal(target.dataset.classroomId);
             } else if (target && target.classList.contains('reserved')) {
-                alert('この教室は既に予約済みです。');
+                showToast('この教室は既に予約済みです。', 'warning');
+            } else if (target && target.classList.contains('too-small')) {
+                showToast('この教室は選択した最低収容人数の条件を満たしていません。', 'warning');
             }
         });
        

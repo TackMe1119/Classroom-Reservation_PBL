@@ -4,6 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>大学教室予約システム</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 </head>
@@ -59,6 +62,15 @@
                 </div>
             </div>
 
+            <!-- 抽選システムの案内 -->
+            <div class="lottery-info-banner">
+                <i class="fas fa-dice"></i>
+                <div>
+                    <strong>公平な抽選方式で予約できます</strong>
+                    <p>同じ時間帯に申請した団体は、申請の早さに関係なく抽選で教室が決まります。焦って申請する必要はありません。</p>
+                </div>
+            </div>
+
             <div class="home-menu">
                 <div id="navigate-to-reservation" class="home-menu-item">
                     <i class="fas fa-calendar-plus fa-3x"></i>
@@ -93,10 +105,21 @@
                         <option value="4">4階</option>
                     </select>
                 </div>
+                <div class="control-group">
+                    <label for="capacity-filter">最低収容人数:</label>
+                    <select id="capacity-filter">
+                        <option value="0">指定なし</option>
+                        <option value="30">30名以上</option>
+                        <option value="50">50名以上</option>
+                        <option value="100">100名以上</option>
+                        <option value="150">150名以上</option>
+                    </select>
+                </div>
                 <div class="legend">
                     <span class="legend-item available"></span> 予約可能
                     <span class="legend-item reserved"></span> 予約済み
                     <span class="legend-item no-sound"></span> 音出し禁止
+                    <span class="legend-note"><i class="fas fa-users"></i> 数字=申請団体数</span>
                 </div>
             </div>
 
@@ -353,6 +376,10 @@
                 <input type="hidden" id="modal-classroom-id" name="classroomId">
                 <p><strong>教室:</strong> <span id="modal-classroom-name"></span></p>
                 <p><strong>収容人数:</strong> <span id="modal-classroom-capacity"></span></p>
+                <div id="modal-demand-info" class="demand-info hidden">
+                    <i class="fas fa-dice"></i>
+                    <span id="modal-demand-text"></span>
+                </div>
                 <hr>
                 <label for="reservation-date">利用希望日</label>
                 <p>予約可能期間: <strong id="reservation-period-text"></strong></p>
@@ -369,6 +396,9 @@
         </div>
     </div>
     
+    <!-- トースト通知コンテナ -->
+    <div id="toast-container"></div>
+
     <script src="script.js"></script>
 
 </body>

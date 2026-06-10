@@ -266,30 +266,59 @@ const authenticateAdmin = (req, res, next) => {
   });
 };
 
-// 日ごとの予約処理：その日に教室が空いているかチェック
-async function processReservationRequests() {
-  console.log('予約処理を開始:', new Date().toISOString());
+// 抽選予約システムの設定
+// 同一の抽選枠（LOTTERY_WINDOW_MINUTES分）に申請した団体は、申請の早さに関係なく
+// 公平な抽選で教室が割り当てられる（従来の「早い者勝ち」を廃止）。
+const LOTTERY_WINDOW_MINUTES = 30;
 
-  const now = new Date();
-  const cycleTimeToProcess = new Date(now);
-  cycleTimeToProcess.setMinutes(Math.floor(now.getMinutes() / 5) * 5, 0, 0);
+// 配列をランダムにシャッフルする（Fisher-Yates）。抽選の公平性を担保する。
+function shuffleArray(array) {
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]];
+  }
+  return array;
+}
+
+// 日ごとの予約処理：抽選枠が締め切られたリクエストを公平な抽選で処理する
+async function processReservationRequests() {
+  console.log('抽選処理を開始:', new Date().toISOString());
+
+  // 抽選枠の締め切り：cycle_start_time から LOTTERY_WINDOW_MINUTES 分が経過した枠のみ処理
+  const cutoff = new Date(Date.now() - LOTTERY_WINDOW_MINUTES * 60 * 1000);
 
   const sql = `
-        SELECT rr.*, o.name as org_name 
+        SELECT rr.*, o.name as org_name
         FROM reservation_requests rr
         JOIN organizations o ON rr.organization_id = o.id
-        WHERE rr.cycle_start_time < ? AND rr.status = 'pending' AND rr.is_cancelled = 0
-        ORDER BY rr.submitted_at ASC`;
+        WHERE rr.cycle_start_time <= ? AND rr.status = 'pending' AND rr.is_cancelled = 0
+        ORDER BY rr.cycle_start_time ASC`;
 
-  db.all(sql, [cycleTimeToProcess.toISOString()], async (err, requests) => {
+  db.all(sql, [cutoff.toISOString()], async (err, allRequests) => {
     if (err) {
       console.error('予約リクエスト取得エラー:', err);
       return;
     }
-    if (requests.length === 0) {
-      console.log('処理対象の予約リクエストはありません。');
+    if (allRequests.length === 0) {
+      console.log('処理対象の抽選リクエストはありません。');
       return;
     }
+
+    // 抽選枠（cycle_start_time）ごとにグループ化し、各枠内をシャッフルして公平に抽選する。
+    // 古い枠から順に処理しつつ、同一枠内では申請時刻に依存しないランダム順とする。
+    const groups = new Map();
+    for (const req of allRequests) {
+      const key = req.cycle_start_time;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(req);
+    }
+
+    const requests = [];
+    for (const key of [...groups.keys()].sort()) {
+      requests.push(...shuffleArray(groups.get(key)));
+    }
+
+    console.log(`抽選対象: ${requests.length}件（${groups.size}枠）`);
 
     for (const request of requests) {
       try {
@@ -565,7 +594,7 @@ app.put('/api/admin/classrooms/:id/toggle_usability', authenticateAdmin, (req, r
 
 // 全ての教室情報を取得するAPI
 app.get('/api/classrooms/all', authenticateToken, (req, res) => {
-  const sql = `SELECT id, room_number, floor, is_usable FROM classrooms`;
+  const sql = `SELECT id, room_number, room_name, floor, capacity, seat_type, is_usable FROM classrooms`;
   console.log('[/api/classrooms/all] Executing SQL:', sql);
 
   db.all(sql, [], (err, classrooms) => {
@@ -753,6 +782,42 @@ app.get('/api/reservations/status', authenticateToken, (req, res) => {
       return res.status(500).json({ error: 'サーバーエラーが発生しました。' });
     }
     res.json({ reservedClassroomIds: rows.map(r => r.classroom_id) });
+  });
+});
+
+// 抽選の需要状況を取得するAPI（指定日に各教室へ何団体が申請中かを返す）
+// 抽選システムの透明性を高め、利用者が空いている教室を選びやすくする。
+app.get('/api/reservations/demand', authenticateToken, (req, res) => {
+  const { date } = req.query;
+  if (!date) {
+    return res.status(400).json({ error: '日付を指定してください。' });
+  }
+
+  const sql = `
+        SELECT classroom_ids FROM reservation_requests
+        WHERE request_date = ? AND status = 'pending' AND is_cancelled = 0`;
+
+  db.all(sql, [date], (err, rows) => {
+    if (err) {
+      console.error('需要状況の取得エラー:', err);
+      return res.status(500).json({ error: 'サーバーエラーが発生しました。' });
+    }
+
+    // 各リクエストは複数の希望教室を持ちうる。各教室の申請団体数を集計する。
+    const demand = {};
+    for (const row of rows) {
+      let ids = [];
+      try {
+        ids = JSON.parse(row.classroom_ids || '[]');
+      } catch (e) {
+        ids = [];
+      }
+      for (const id of ids) {
+        demand[id] = (demand[id] || 0) + 1;
+      }
+    }
+
+    res.json({ demand, nextDrawMinutes: LOTTERY_WINDOW_MINUTES });
   });
 });
 
